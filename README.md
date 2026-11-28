@@ -46,6 +46,7 @@ themselves through Mason the first time nvim starts. You don't install them by h
 | `zathura` | PDF viewer that follows your cursor, Ctrl+click jumps back to nvim | | ✓ | |
 | `wslu` (`wslview`) | Opens PDFs in your Windows PDF app | | | ✓ |
 | `playerctl` | Song in the tmux status bar (on a Mac it reads Spotify / Apple Music, nothing to install) | | ✓ | |
+| `python3` + a Claude Code status line | Claude / Codex plan usage in the tmux status bar (`Claude 5h 34% wk 59% │ Codex 5h 0% wk 67%`). Codex needs nothing. For Claude, add to `~/.claude/settings.json`: `"statusLine": { "type": "command", "command": "~/.config/tmux/scripts/claude-statusline.py", "padding": 0 }` | ✓ | ✓ | ✓ |
 | `fd` | Faster "find file" in Telescope | ✓ | ✓ | ✓ |
 | `slang-server`, `svlangserver` (`:MasonInstall slang-server svlangserver` in nvim) + `verilator` | SystemVerilog / Verilog errors, warnings and completion. `.v` files are checked as Verilog-2005, `.sv` as SystemVerilog | ✓ | ✓ | ✓ |
 
