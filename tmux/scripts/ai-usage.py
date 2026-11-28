@@ -20,6 +20,7 @@ import time
 
 NOW = time.time()
 NORMAL, WARN, HIGH, DIM = '#[fg=#5eacd3]', '#[fg=colour214]', '#[fg=colour196]', '#[fg=colour244]'
+LABEL = '#[fg=white]'   # "Claude" / "Codex" and "(resets ...)"
 
 
 def epoch(v):
@@ -47,7 +48,7 @@ def window(label, used, resets_at):
     colour = HIGH if used >= 90 else WARN if used >= 70 else NORMAL
     s = '%s%s %d%%' % (colour, label, round(used))
     if reset is not None and used >= 70:
-        s += ' %s(resets %s)' % (DIM, when(reset))
+        s += ' %s(resets %s)' % (LABEL, when(reset))
     return s
 
 
@@ -70,7 +71,7 @@ def claude():
             parts.append(window(label, float(w['used']), w.get('resets_at')))
     if not parts:
         return None
-    return '%sClaude%s %s' % (DIM, age(d.get('saved_at', NOW)), ' '.join(parts))
+    return '%sClaude%s %s' % (LABEL, age(d.get('saved_at', NOW)), ' '.join(parts))
 
 
 def last_rate_limits(path):
@@ -112,7 +113,7 @@ def codex():
                 label = '5h' if mins and mins <= 600 else 'wk' if mins >= 7 * 1440 - 60 else '%dh' % (mins / 60)
                 parts.append(window(label, float(w['used_percent']), w.get('resets_at')))
         if parts:
-            return '%sCodex%s %s' % (DIM, age(os.path.getmtime(path)), ' '.join(parts))
+            return '%sCodex%s %s' % (LABEL, age(os.path.getmtime(path)), ' '.join(parts))
     return None
 
 
