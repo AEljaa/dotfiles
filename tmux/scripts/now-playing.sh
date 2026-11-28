@@ -5,7 +5,9 @@
 #   Linux: any player that supports MPRIS (Spotify, browsers, VLC...) via `playerctl`,
 #          if it's installed
 #   anything else (e.g. WSL): shows nothing
-# Long names are cut to ~32 characters.
+# Long names are cut to MAX characters (with "…").
+
+MAX=50
 
 case "$(uname -s)" in
   Darwin)
@@ -15,7 +17,7 @@ case "$(uname -s)" in
 tell application "$app"
   if player state is playing then
     set s to (name of current track) & " – " & (artist of current track)
-    if length of s > 32 then set s to (text 1 thru 31 of s) & "…"
+    if length of s > $MAX then set s to (text 1 thru $((MAX - 1)) of s) & "…"
     return "♪ " & s & "  "
   end if
 end tell
@@ -30,7 +32,7 @@ OSA
     [ "$(playerctl status 2>/dev/null)" = Playing ] || exit 0
     s=$(playerctl metadata --format '{{title}} – {{artist}}' 2>/dev/null) || exit 0
     s=${s//#/}
-    [ ${#s} -gt 32 ] && s="${s:0:31}…"
+    [ ${#s} -gt $MAX ] && s="${s:0:$((MAX - 1))}…"
     [ -n "$s" ] && printf '♪ %s  ' "$s"
     ;;
 esac

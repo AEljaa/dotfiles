@@ -10,7 +10,7 @@
 #   Antigravity: not shown; it keeps its quota to itself (no file or command has it).
 #
 # Colours: normal under 70%, orange from 70%, red from 90% (then its reset time shows too,
-# e.g. "wk 92%↻Fri 07:00"). A window whose reset time has passed shows 0%. "(3h)": the
+# e.g. "wk 92% (resets Fri 07:00)"). A window whose reset time has passed shows 0%. "(3h)": the
 # numbers are from your last reply in that tool 3 hours ago, so use elsewhere since (the
 # app, another machine) isn't counted yet.
 import glob
@@ -47,7 +47,7 @@ def window(label, used, resets_at):
     colour = HIGH if used >= 90 else WARN if used >= 70 else NORMAL
     s = '%s%s %d%%' % (colour, label, round(used))
     if reset is not None and used >= 70:
-        s += '↻%s' % when(reset)
+        s += ' %s(resets %s)' % (DIM, when(reset))
     return s
 
 
@@ -119,7 +119,9 @@ def codex():
 def main():
     shown = [s for s in (claude(), codex()) if s]
     if shown:
-        print((' %s│ ' % DIM).join(shown) + '  ')
+        # #[default]: back to the status bar's own colour, or the time and date after this
+        # took the last colour used here (orange / red when a limit was high)
+        print((' %s│ ' % DIM).join(shown) + '#[default]  ')
 
 
 if __name__ == '__main__':
