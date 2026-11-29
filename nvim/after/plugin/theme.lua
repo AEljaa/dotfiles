@@ -96,4 +96,6 @@ vim.api.nvim_create_user_command('ThemeDark', function() apply('dark') end, { de
 vim.api.nvim_create_user_command('ThemeToggle', function()
   apply(vim.o.background == 'light' and 'dark' or 'light')
 end, { desc = 'Toggle light / dark theme' })
-vim.keymap.set('n', '<leader>tt', '<cmd>ThemeToggle<CR>', { desc = 'Toggle light / dark theme' })
+-- Space T (was Space t t: Space t is now the side terminal, and any other Space t... key
+-- would make it wait a second for a possible second key before opening)
+vim.keymap.set('n', '<leader>T', '<cmd>ThemeToggle<CR>', { desc = 'Toggle light / dark theme' })

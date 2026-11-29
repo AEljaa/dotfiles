@@ -329,6 +329,11 @@ end
 
 vim.keymap.set('n', '<leader>cx', function() toggle('codex') end, { desc = 'Codex: open (continue last chat) / jump to it' })
 vim.keymap.set('n', '<leader>cg', function() toggle('agy') end, { desc = 'Antigravity: open (continue last chat) / jump to it' })
+-- A shell in the same side column as the chats (stacks with them, Ctrl-h back to code,
+-- Ctrl-q hides it and it keeps running, `exit` closes it), one per repo, starting in the
+-- repo's folder. Ctrl-/ is still the shell under your code (terminal.lua).
+vim.keymap.set('n', '<leader>t', function() toggle(vim.fn.fnamemodify(vim.o.shell, ':t')) end,
+  { desc = 'Terminal in the side panel: open / jump to it / hide' })
 
 -- Send the visual selection (with file:lines) or this file's path into the
 -- Codex / Antigravity prompt, without submitting, so you can type your question after it.

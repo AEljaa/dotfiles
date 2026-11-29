@@ -172,7 +172,6 @@ wk.add({
   { '<leader>h', group = 'git hunks' },
   { '<leader>n', group = 'notifications / debug log' },
   { '<leader>c', group = 'copy error / AI chat' },
-  { '<leader>t', group = 'theme' },
   { '<leader>l', group = 'LaTeX (in .tex files)' },
   { '<leader>m', group = 'Markdown preview (in .md files)' },
   { '<leader>?', function() require('adameljaa.cheatsheet').open() end, desc = 'Cheatsheet: all shortcuts' },

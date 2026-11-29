@@ -102,8 +102,9 @@ M.sections = {
     { 'Space l t',   'Table of contents (jump to a section)' },
     { 'Space l c',   'Delete .aux / .log / ... files' },
   } },
-  { 'Terminal (shell under your code)', {
+  { 'Terminal (shell under your code, or on the side)', {
     { 'Ctrl /',      'Open / jump to / hide (keeps running)' },
+    { 'Space t',     'Same, in the side panel next to the chats' },
     { 'Ctrl q',      'From the terminal: hide it' },
     { 'Ctrl h',      'From the terminal: back to your code' },
     { 'Ctrl \\ Ctrl n', 'Stop typing (scroll / copy with Vim keys), i = type again' },
@@ -120,7 +121,7 @@ M.sections = {
     { 'Space n d',   'Dismiss popups' },
     { 'Space n l',   'Something went wrong: note it in the debug log' },
     { 'Space n L',   'Open the debug log (nvim/logs/nvim.log)' },
-    { 'Space t t',   'Light / dark theme (light = for bright rooms)' },
+    { 'Space T',     'Light / dark theme (light = for bright rooms)' },
     { 'Space (wait)', 'Popup of what you can press next' },
     { 'Space ?',     'This cheatsheet' },
   } },
