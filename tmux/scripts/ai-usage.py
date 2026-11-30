@@ -9,8 +9,9 @@
 #   Codex:  read from Codex's own session logs (~/.codex/sessions), written on every reply.
 #   Antigravity: not shown; it keeps its quota to itself (no file or command has it).
 #
-# Colours: normal under 70%, orange from 70%, red from 90% (then its reset time shows too,
-# e.g. "wk 92% (resets Fri 07:00)"). A window whose reset time has passed shows 0%. "(3h)": the
+# The 5-hour window always shows when it resets ("5h 41% (resets 02:00)"). Colours:
+# normal under 70%, orange from 70%, red from 90%; then the week's reset time shows too
+# ("wk 92% (resets Fri 07:00)"). A window whose reset time has passed shows 0%. "(3h)": the
 # numbers are from your last reply in that tool 3 hours ago, so use elsewhere since (the
 # app, another machine) isn't counted yet.
 import glob
@@ -42,12 +43,13 @@ def when(t):
 
 
 def window(label, used, resets_at):
+    # the 5-hour window always shows when it resets; the week only once it's 70%+ used
     reset = epoch(resets_at)
     if reset is not None and reset <= NOW:
         used, reset = 0.0, None             # that window has reset since the numbers were saved
     colour = HIGH if used >= 90 else WARN if used >= 70 else NORMAL
     s = '%s%s %d%%' % (colour, label, round(used))
-    if reset is not None and used >= 70:
+    if reset is not None and (label == '5h' or used >= 70):
         s += ' %s(resets %s)' % (LABEL, when(reset))
     return s
 
@@ -75,7 +77,8 @@ def claude():
 
 
 def last_rate_limits(path):
-    """The last rate_limits record in a Codex session log (read from the end)."""
+    """The last rate_limits record in a Codex session log (read from the end), and when it
+    was written."""
     with open(path, 'rb') as f:
         f.seek(0, 2)
         size = f.tell()
@@ -85,36 +88,43 @@ def last_rate_limits(path):
         if '"rate_limits"' not in line:
             continue
         try:
-            p = json.loads(line).get('payload') or {}
+            e = json.loads(line)
         except Exception:
             continue
+        p = e.get('payload') or {}
         rl = p.get('rate_limits') or (p.get('info') or {}).get('rate_limits')
         if isinstance(rl, dict):
-            return rl
-    return None
+            return rl, epoch(e.get('timestamp')) or os.path.getmtime(path)
+    return None, None
 
 
 def codex():
     home = os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex')
     files = sorted(glob.glob(os.path.join(home, 'sessions', '*', '*', '*', 'rollout-*.jsonl')),
                    key=os.path.getmtime, reverse=True)
-    for path in files[:5]:                  # newest first; a brand-new chat may not have one yet
+    # The newest record by its own time, not the newest file: reopening an old chat
+    # touches its file without adding fresh numbers (an old June chat reopened on a
+    # Sunday showed its June numbers, long expired, so "wk 0%").
+    best, best_t = None, 0
+    for path in files[:8]:
         try:
-            rl = last_rate_limits(path)
+            rl, t = last_rate_limits(path)
         except Exception:
-            rl = None
-        if not rl:
-            continue
-        parts = []
-        for key, label in (('primary', None), ('secondary', None)):
-            w = rl.get(key)
-            if isinstance(w, dict) and w.get('used_percent') is not None:
-                mins = w.get('window_minutes') or 0
-                label = '5h' if mins and mins <= 600 else 'wk' if mins >= 7 * 1440 - 60 else '%dh' % (mins / 60)
-                parts.append(window(label, float(w['used_percent']), w.get('resets_at')))
-        if parts:
-            return '%sCodex%s %s' % (LABEL, age(os.path.getmtime(path)), ' '.join(parts))
-    return None
+            rl, t = None, None
+        if rl and t and t > best_t:
+            best, best_t = rl, t
+    if not best:
+        return None
+    parts = []
+    for key in ('primary', 'secondary'):
+        w = best.get(key)
+        if isinstance(w, dict) and w.get('used_percent') is not None:
+            mins = w.get('window_minutes') or 0
+            label = '5h' if mins and mins <= 600 else 'wk' if mins >= 7 * 1440 - 60 else '%dh' % (mins / 60)
+            parts.append(window(label, float(w['used_percent']), w.get('resets_at')))
+    if not parts:
+        return None
+    return '%sCodex%s %s' % (LABEL, age(best_t), ' '.join(parts))
 
 
 def main():

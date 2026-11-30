@@ -760,6 +760,8 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'BufWinEnter', 'TermOpen' }, {
             vim.schedule(clamp_selection)
           end, { buffer = buf, desc = 'Drag-select (stops above the input box)' })
         end
+        -- entering a panel that was scrolled sideways (before this was blocked): put it back
+        if vim.fn.winsaveview().leftcol ~= 0 then vim.fn.winrestview({ leftcol = 0 }) end
         if skip_auto_insert then skip_auto_insert = false
         elseif vim.api.nvim_get_mode().mode ~= 't' then vim.cmd('startinsert') end
       end
@@ -844,6 +846,27 @@ end
 for _, dir in ipairs({ 'Up', 'Down' }) do
   vim.keymap.set({ 'n', 't' }, '<ScrollWheel' .. dir .. '>', function() wheel(dir) end,
     { desc = 'Scroll (AI panels: see ai.lua)' })
+end
+
+-- Sideways scrolling (trackpad swipes, Shift + wheel) over a panel. Old output in a chat
+-- can be wider than the panel (printed while it was wider, e.g. Antigravity's divider
+-- lines), so nvim scrolled the whole panel sideways and the text slid off to the left.
+-- Panels never scroll sideways (and one that already had is put back); code windows
+-- scroll sideways as usual.
+local function unshift(w)
+  vim.api.nvim_win_call(w, function()
+    if vim.fn.winsaveview().leftcol ~= 0 then vim.fn.winrestview({ leftcol = 0 }) end
+  end)
+end
+for _, lhs in ipairs({ '<ScrollWheelLeft>', '<ScrollWheelRight>', '<S-ScrollWheelUp>', '<S-ScrollWheelDown>' }) do
+  vim.keymap.set({ 'n', 't', 'i', 'x' }, lhs, function()
+    local pos = vim.fn.getmousepos()
+    local w = pos.winid
+    if w ~= 0 and vim.api.nvim_win_is_valid(w) and mouse_in(w, pos) and is_ai_term(vim.api.nvim_win_get_buf(w)) then
+      return unshift(w)
+    end
+    vim.api.nvim_feedkeys(vim.keycode(lhs), 'n', false)
+  end, { desc = 'Scroll sideways (never in the AI panels)' })
 end
 
 -- Copy inside the panels (double-click / select in Claude or Codex).
