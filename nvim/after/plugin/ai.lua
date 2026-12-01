@@ -12,6 +12,8 @@
 --                Claude's edits open as diffs: :w or Space c y accepts, :q or Space c n rejects.
 --
 -- Each Codex / Antigravity session is per repo. Quitting the tool (/exit, Ctrl-d) closes the panel.
+-- When a tool updates itself (or you install a new version), its chat restarts on the new
+-- version the next time it's idle, on the same chat (see "A tool was updated" at the end).
 
 local panels = {}          -- key "<cmd>|<root>" -> { buf, win, width }
 local function log(...) pcall(require('adameljaa.log').log, 'ai', ...) end
@@ -258,35 +260,10 @@ local function open_win(p)
   vim.cmd('startinsert')
 end
 
-local function toggle(cmd)
-  local root = repo_root()
-  local key = cmd .. '|' .. root
-  local p = panels[key]
-
-  if p and vim.api.nvim_buf_is_valid(p.buf) then
-    local win = visible_win(p)
-    if win and win == vim.api.nvim_get_current_win() then
-      p.width = vim.api.nvim_win_get_width(win)   -- remember a resized width
-      if #real_wins() > 1 then vim.api.nvim_win_hide(win) end
-    elseif win then
-      vim.api.nvim_set_current_win(win)
-      vim.cmd('startinsert')
-    else
-      open_win(p)
-    end
-    return
-  end
-
-  if vim.fn.executable(cmd) == 0 then
-    vim.notify(cmd .. ' is not installed / not on PATH', vim.log.levels.ERROR)
-    return
-  end
-
-  p = { buf = vim.api.nvim_create_buf(false, true) }
-  panels[key] = p
-  vim.bo[p.buf].bufhidden = 'hide'
-  vim.b[p.buf].ai_chat = true
-  open_win(p)
+-- Start `cmd` in panel p's buffer, continuing its last chat in `root`. p.buf must be the
+-- current buffer (shown in p.win): the terminal takes that window's size.
+local function start_chat(p, cmd, root, key)
+  p.cmd, p.root, p.key = cmd, root, key
   -- without the terminal's variables: see PANEL_ENV above
   -- codex --no-alt-screen: print into normal scrollback instead of a full-screen view,
   -- so the panel can be scrolled (wheel / Ctrl-u) and selected like Claude's
@@ -319,7 +296,8 @@ local function toggle(cmd)
     cwd = root,
     on_exit = function()
       vim.schedule(function()
-        panels[key] = nil
+        if panels[key] == p then panels[key] = nil end
+        if p.replaced then return end      -- restarted after an update: a new one took over
         -- closing the window / quitting nvim is done by chat_exited (same for Claude)
         if vim.api.nvim_buf_is_valid(p.buf) then
           log('%s exited', cmd)
@@ -339,6 +317,38 @@ local function toggle(cmd)
   end
   if not ok_name then log('%s: could not name the panel (name taken)', cmd) end
   watch_redraws(p.buf, cmd)
+end
+
+local function toggle(cmd)
+  local root = repo_root()
+  local key = cmd .. '|' .. root
+  local p = panels[key]
+
+  if p and vim.api.nvim_buf_is_valid(p.buf) then
+    local win = visible_win(p)
+    if win and win == vim.api.nvim_get_current_win() then
+      p.width = vim.api.nvim_win_get_width(win)   -- remember a resized width
+      if #real_wins() > 1 then vim.api.nvim_win_hide(win) end
+    elseif win then
+      vim.api.nvim_set_current_win(win)
+      vim.cmd('startinsert')
+    else
+      open_win(p)
+    end
+    return
+  end
+
+  if vim.fn.executable(cmd) == 0 then
+    vim.notify(cmd .. ' is not installed / not on PATH', vim.log.levels.ERROR)
+    return
+  end
+
+  p = { buf = vim.api.nvim_create_buf(false, true) }
+  panels[key] = p
+  vim.bo[p.buf].bufhidden = 'hide'
+  vim.b[p.buf].ai_chat = true
+  open_win(p)
+  start_chat(p, cmd, root, key)
 end
 
 vim.keymap.set('n', '<leader>cx', function() toggle('codex') end, { desc = 'Codex: open (continue last chat) / jump to it' })
@@ -1059,3 +1069,313 @@ vim.api.nvim_create_autocmd('TermClose', {
     if is_ai_term(ev.buf) then chat_exited(ev.buf) end
   end,
 })
+
+-- A tool was updated: restart its chat ----------------------------------------------
+-- Claude Code updates itself in the background ("✔ Update installed · Restart to
+-- update"); Codex / Antigravity once you install a new version. A chat that's already
+-- running stays on the old version until it's restarted. So about every 10 minutes (and
+-- when you come back to the terminal) nvim asks each tool with an open chat for its
+-- version (`codex --version` ...), and a chat on an older one is restarted in the same
+-- window, on the same chat, once that's safe:
+--   * the tool is waiting for you: Claude's status says idle; Codex / Antigravity show
+--     "? for shortcuts" (only there while the input box is empty) and no "esc to
+--     interrupt" / "esc to cancel" (a reply is running)
+--   * its text hasn't changed for 20 s (an idle Codex repaints the same screen every
+--     15 s: that doesn't count) and nothing was typed into it for a minute
+--   * you're not scrolled up or selecting in it, nor typing in a file / on the : line
+--   * it's on screen (a hidden chat waits until you show it again)
+-- Claude continues its exact chat (--resume <id>); Codex / Antigravity the last chat in
+-- the repo, same as Space c x / Space c g. :AIUpdateCheck checks right away and says
+-- where each chat stands.
+local upd = {
+  installed = {},             -- tool -> version installed now
+  started = {},               -- buf -> version that chat started with
+  out_at = {}, key_at = {},   -- buf -> last change to its text / last key typed in it (vim.uv.now())
+  snap = {},                  -- buf -> its last 60 lines, to tell real changes from repaints
+  why = {},                   -- buf -> why it's waiting (logged when it changes)
+  polled_at = -math.huge,
+}
+local VERSION_ARGV = { claude = { 'claude', '--version' }, codex = { 'codex', '--version' }, agy = { 'agy', '--version' } }
+local TOOL_NAME = { claude = 'Claude Code', codex = 'Codex', agy = 'Antigravity' }
+local function parse_ver(s) return type(s) == 'string' and s:match('%d+%.%d+%.%d+[%w.%-]*') or nil end
+local function setting(name, default) local v = vim.g[name]; return type(v) == 'number' and v or default end
+
+-- 'claude' / 'codex' / 'agy' for a chat terminal (+ its panel for Codex / Antigravity)
+local function chat_tool(buf)
+  if not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].buftype ~= 'terminal' then return nil end
+  if vim.bo[buf].filetype == 'claudecode' then return 'claude' end
+  for _, p in pairs(panels) do
+    if p.buf == buf and VERSION_ARGV[p.cmd] then return p.cmd, p end
+  end
+end
+
+-- Claude keeps ~/.claude/sessions/<pid>.json for each running Claude: its chat id,
+-- version and status (idle / busy / waiting...). The panel runs env -> sh
+-- (scripts/claude-panel) -> claude, so look a few levels down from the job.
+local function claude_session(buf)
+  local ok, pid = pcall(vim.fn.jobpid, vim.bo[buf].channel)
+  if not ok or type(pid) ~= 'number' or pid <= 0 then return nil end
+  local dir, pids = vim.fn.expand('~/.claude/sessions/'), { pid }
+  for _ = 1, 4 do
+    local nxt = {}
+    for _, p in ipairs(pids) do
+      local f = dir .. p .. '.json'
+      if vim.uv.fs_stat(f) then
+        local okr, d = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(f), '\n')) end)
+        if okr and type(d) == 'table' then return d end
+      end
+      local okc, kids = pcall(vim.api.nvim_get_proc_children, p)
+      if okc then vim.list_extend(nxt, kids) end
+    end
+    pids = nxt
+  end
+end
+
+local function running_version(buf, tool)
+  if tool == 'claude' then
+    local s = claude_session(buf)
+    if s and parse_ver(s.version) then return parse_ver(s.version) end
+  end
+  return upd.started[buf] or nil
+end
+
+-- the input box and what's around it (Codex prints its box under the last message, not
+-- at the bottom of the panel)
+local function box_lines(buf)
+  local n = vim.api.nvim_buf_line_count(buf)
+  local top = input_top(buf) or math.max(1, n - 12)
+  return vim.api.nvim_buf_get_lines(buf, math.max(0, top - 6), math.min(n, top + 14), false)
+end
+
+-- nil when the chat can be restarted now, else why not
+local function busy_reason(buf, tool, win)
+  local mode, now = vim.api.nvim_get_mode().mode, vim.uv.now()
+  if mode ~= 'n' and mode ~= 'nt' and mode ~= 't' then return 'you are busy elsewhere (mode ' .. mode .. ')' end
+  if vim.api.nvim_get_current_win() == win and mode ~= 't' then return 'you are reading / selecting in it' end
+  if vim.b[buf].ai_left_scrolled then return 'you left it scrolled up' end
+  if now - (upd.out_at[buf] or 0) < setting('ai_restart_quiet_ms', 20000) then return 'it printed something just now' end
+  if now - (upd.key_at[buf] or -math.huge) < setting('ai_restart_keys_ms', 60000) then return 'you typed in it just now' end
+  local text = table.concat(box_lines(buf), '\n')
+  if text:find('esc to interrupt', 1, true) or text:find('esc to cancel', 1, true) then return 'it is working' end
+  if tool == 'claude' then
+    local s = claude_session(buf)
+    if s and s.status ~= 'idle' then return 'Claude is ' .. tostring(s.status) end
+    local lines, prompt = box_lines(buf), nil
+    for i = #lines, 1, -1 do if lines[i]:find('^❯') then prompt = lines[i]; break end end
+    -- an empty box is "❯" + a no-break space, maybe the file you have open ("[⧉ In m.sv]")
+    -- or a grey suggestion ('Try "refactor <filepath>"')
+    local rest = prompt and prompt:gsub('^❯', ''):gsub('\194\160', ' '):gsub('%[⧉[^%]]*%]', '')
+    if rest then rest = rest:gsub('^%s*Try "[^"]*"%s*$', '') end
+    if not rest or rest:match('%S') then return 'something is typed in its input box' end
+  elseif not text:find('? for shortcuts', 1, true) then
+    return 'something is typed in its input box (or it is asking something)'
+  end
+end
+
+local function shown_in(buf)
+  for _, w in ipairs(vim.fn.win_findbuf(buf)) do
+    if vim.api.nvim_win_get_config(w).relative == '' and vim.api.nvim_win_get_tabpage(w) == vim.api.nvim_get_current_tabpage() then return w end
+  end
+end
+
+-- You left a chat scrolled up (reading something): it waits until you're back typing in
+-- it. (Where its window happens to be scrolled isn't enough to tell: a chat you're not
+-- in can end up anywhere after another panel opens and it redraws.)
+vim.api.nvim_create_autocmd({ 'WinLeave', 'TermEnter' }, {
+  group = vim.api.nvim_create_augroup('ai_update_scrolled', { clear = true }),
+  callback = function(ev)
+    local buf = vim.api.nvim_get_current_buf()
+    if not is_ai_term(buf) then return end
+    if ev.event == 'TermEnter' then vim.b[buf].ai_left_scrolled = false; return end
+    local top, mode = input_top(buf), vim.api.nvim_get_mode().mode
+    vim.b[buf].ai_left_scrolled = mode ~= 't' and top ~= nil and (top < vim.fn.line('w0') or top > vim.fn.line('w$'))
+  end,
+})
+
+-- every window's size, to put back after a restart (opening and closing windows on the
+-- way makes nvim even out the panels' heights)
+-- You were typing in the chat that restarted: back to typing in the new one. Later, not
+-- straight away: swapping the buffer under typing mode drops nvim out of it afterwards.
+local function back_to_typing(win)
+  vim.defer_fn(function()
+    if vim.api.nvim_win_is_valid(win) and vim.api.nvim_get_current_win() == win and vim.api.nvim_get_mode().mode ~= 't' then
+      vim.cmd('startinsert')
+    end
+  end, 100)
+end
+
+local function save_sizes()
+  local t = {}
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.api.nvim_win_get_config(w).relative == '' then t[w] = { vim.api.nvim_win_get_width(w), vim.api.nvim_win_get_height(w) } end
+  end
+  return t
+end
+local function restore_sizes(t)
+  for _ = 1, 2 do                          -- twice: one window's size can nudge its neighbours
+    for w, sz in pairs(t) do
+      if vim.api.nvim_win_is_valid(w) then
+        pcall(vim.api.nvim_win_set_width, w, sz[1]); pcall(vim.api.nvim_win_set_height, w, sz[2])
+      end
+    end
+  end
+end
+
+-- Codex / Antigravity: a new process in the same window, on the same chat
+local function restart_panel(p, win)
+  local old, was_in = p.buf, vim.api.nvim_get_current_win() == win
+  local np = { buf = vim.api.nvim_create_buf(false, true), win = win, width = p.width }
+  vim.bo[np.buf].bufhidden = 'hide'
+  vim.b[np.buf].ai_chat = true
+  p.replaced = true
+  handled[old] = true                   -- its exit isn't "the chat ended": nothing closes
+  panels[p.key] = np
+  vim.api.nvim_win_set_buf(win, np.buf)
+  pcall(vim.fn.jobstop, p.chan)
+  pcall(vim.fn.jobwait, { p.chan }, 3000)
+  if vim.api.nvim_buf_is_valid(old) then pcall(vim.api.nvim_buf_delete, old, { force = true }) end   -- frees its name
+  vim.api.nvim_win_call(win, function() start_chat(np, p.cmd, p.root, p.key) end)
+  if was_in then vim.api.nvim_set_current_win(win); back_to_typing(win) end
+  return np.buf
+end
+
+-- Claude: through claudecode (it starts Claude connected to nvim), then back into the
+-- window the old one had, so the panels stay where they were
+local function restart_claude(buf, win)
+  local term = require('claudecode.terminal')
+  local s = claude_session(buf)
+  local cur = vim.api.nvim_get_current_win()
+  local hold = vim.api.nvim_create_buf(false, true)   -- keeps the window while the old Claude closes
+  vim.bo[hold].bufhidden = 'wipe'
+  handled[buf] = true
+  vim.api.nvim_win_set_buf(win, hold)
+  term.close()
+  local id = s and type(s.sessionId) == 'string' and s.sessionId:match('^[%w-]+$') and s.sessionId
+  term.ensure_visible({}, id and ('--resume ' .. id) or '--continue')
+  local nb = term.get_active_terminal_bufnr()
+  if nb and vim.api.nvim_win_is_valid(win) then
+    local spare = vim.tbl_filter(function(w) return w ~= win end, vim.fn.win_findbuf(nb))
+    vim.api.nvim_win_set_buf(win, nb)
+    for _, w in ipairs(spare) do pcall(vim.api.nvim_win_close, w, true) end
+  end
+  if vim.api.nvim_win_is_valid(cur) then vim.api.nvim_set_current_win(cur) end
+  if cur == win then back_to_typing(win) end
+  return nb
+end
+
+local poll
+local function check(report)
+  local lines = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    local tool, p = chat_tool(buf)
+    local ok_job = tool and vim.fn.jobwait({ vim.bo[buf].channel }, 0)[1] == -1
+    if ok_job then
+      local name = (vim.api.nvim_buf_get_name(buf):match('%(([^)]*)%)') or '')
+      local label = TOOL_NAME[tool] .. (name ~= '' and (' (' .. name .. ')') or '')
+      local have, new = running_version(buf, tool), upd.installed[tool]
+      if tool == 'claude' and not (new and have and new ~= have) and vim.uv.now() - upd.polled_at > 60000 then
+        -- Claude says it updated itself: no need to wait for the next check
+        if table.concat(box_lines(buf), '\n'):find('Restart to update', 1, true) then vim.schedule(function() poll(check) end) end
+      end
+      if not (have and new) then
+        lines[#lines + 1] = label .. ': version not known yet'
+      elseif have == new then
+        lines[#lines + 1] = ('%s %s: up to date'):format(label, have)
+      else
+        local win = shown_in(buf)
+        local why = not win and 'hidden (restarts once you show it)' or busy_reason(buf, tool, win)
+        if why then
+          if upd.why[buf] ~= why then log('%s: %s -> %s installed, waiting: %s', label, have, new, why) end
+          upd.why[buf] = why
+          lines[#lines + 1] = ('%s %s -> %s: waiting, %s'):format(label, have, new, why)
+        else
+          log('%s: %s -> %s installed, restarting it (idle)', label, have, new)
+          local sizes = save_sizes()
+          local ok, nb = pcall(tool == 'claude' and restart_claude or restart_panel, tool == 'claude' and buf or p, win)
+          restore_sizes(sizes)
+          vim.defer_fn(function() restore_sizes(sizes) end, 300)   -- after the panel tidying that runs next
+          if ok then
+            vim.notify(('%s updated (%s -> %s): restarted it, same chat.'):format(label, have, new))
+            lines[#lines + 1] = ('%s %s -> %s: restarted'):format(label, have, new)
+          else
+            log('%s: restart failed: %s', label, tostring(nb))
+            vim.notify(('%s updated to %s, but restarting it failed: %s'):format(label, new, tostring(nb)), vim.log.levels.WARN)
+          end
+          break                                  -- one at a time; the next check does the rest
+        end
+      end
+    end
+  end
+  if report then
+    vim.notify(#lines > 0 and table.concat(lines, '\n') or 'No Claude / Codex / Antigravity chat is open.')
+  end
+end
+
+-- ask each tool that has a chat open for the version installed now, then call `done`
+poll = function(done)
+  upd.polled_at = vim.uv.now()
+  local tools, pending = {}, 1
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    local t = chat_tool(b)
+    if t then tools[t] = true end
+  end
+  local function finish() pending = pending - 1; if pending == 0 and done then done() end end
+  for t in pairs(tools) do
+    pending = pending + 1
+    local ok = pcall(vim.system, VERSION_ARGV[t], { text = true, timeout = 15000 }, function(r)
+      vim.schedule(function()
+        local v = parse_ver(r.stdout)
+        if v then upd.installed[t] = v end
+        finish()
+      end)
+    end)
+    if not ok then finish() end
+  end
+  finish()
+end
+
+-- a chat started: note its version and when it last printed
+vim.api.nvim_create_autocmd('TermOpen', {
+  group = vim.api.nvim_create_augroup('ai_update_watch', { clear = true }),
+  callback = function(ev)
+    vim.schedule(function()
+      local buf = ev.buf
+      local tool = chat_tool(buf)
+      if not tool or upd.out_at[buf] then return end
+      upd.out_at[buf] = vim.uv.now()
+      -- half a second after output stops, see whether its text really changed
+      local timer = vim.uv.new_timer()
+      local function sample()
+        if not vim.api.nvim_buf_is_valid(buf) then return end
+        local n = vim.api.nvim_buf_line_count(buf)
+        local snap = table.concat(vim.api.nvim_buf_get_lines(buf, math.max(0, n - 60), n, false), '\n')
+        if snap ~= upd.snap[buf] then upd.snap[buf], upd.out_at[buf] = snap, vim.uv.now() end
+      end
+      vim.api.nvim_buf_attach(buf, false, {
+        on_lines = function() timer:stop(); timer:start(500, 0, vim.schedule_wrap(sample)) end,
+        on_detach = function()
+          timer:stop(); if not timer:is_closing() then timer:close() end
+          upd.out_at[buf], upd.key_at[buf], upd.started[buf], upd.why[buf], upd.snap[buf] = nil, nil, nil, nil, nil
+        end,
+      })
+      pcall(vim.system, VERSION_ARGV[tool], { text = true, timeout = 15000 }, function(r)
+        vim.schedule(function() upd.started[buf] = parse_ver(r.stdout) end)
+      end)
+    end)
+  end,
+})
+vim.on_key(function()
+  local b = vim.api.nvim_get_current_buf()
+  if upd.out_at[b] then upd.key_at[b] = vim.uv.now() end
+end, vim.api.nvim_create_namespace('ai_update_keys'))
+
+local update_timer = vim.uv.new_timer()
+update_timer:start(15000, 15000, vim.schedule_wrap(function()
+  if vim.uv.now() - upd.polled_at >= setting('ai_update_poll_ms', 600000) then poll(check) else check() end
+end))
+vim.api.nvim_create_autocmd('FocusGained', {
+  group = vim.api.nvim_create_augroup('ai_update_focus', { clear = true }),
+  callback = function() if vim.uv.now() - upd.polled_at > 60000 then poll(check) end end,
+})
+vim.api.nvim_create_user_command('AIUpdateCheck', function() poll(function() check(true) end) end,
+  { desc = 'Check now for Claude / Codex / Antigravity updates (idle chats restart)' })
