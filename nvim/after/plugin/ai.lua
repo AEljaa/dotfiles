@@ -219,6 +219,24 @@ vim.api.nvim_create_autocmd('WinResized', {
   end,
 })
 
+-- The panels (Claude, Codex, Antigravity, the side terminal) start without the variables
+-- that say which terminal they're in. With them, a tool thinks it's straight inside tmux /
+-- Ghostty / iTerm and sends that terminal's own escape codes, which nvim's terminal
+-- doesn't understand and prints as junk:
+--   * copying wrapped for tmux       -> "52;c;4p2vwq..." (see "copy inside the panels")
+--   * Codex's "turn finished" desktop notification, sent when a reply ends while you're
+--     in another window -> "9;The first failure is ... · Review checker weaknesses" over
+--     the input box / footer (wrapped for tmux because of TMUX_PANE; Ghostty's or iTerm's
+--     variables made Codex pick that terminal's notification).
+local PANEL_ENV = { 'env' }
+for _, v in ipairs({ 'TMUX', 'TMUX_PANE', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION', 'LC_TERMINAL',
+                     'LC_TERMINAL_VERSION', 'ITERM_SESSION_ID', 'ITERM_PROFILE', 'GHOSTTY_RESOURCES_DIR',
+                     'GHOSTTY_BIN_DIR', 'GHOSTTY_SHELL_FEATURES', 'GHOSTTY_SURFACE_ID', 'KITTY_WINDOW_ID',
+                     'KITTY_PID', 'WEZTERM_PANE', 'WEZTERM_EXECUTABLE', 'WEZTERM_VERSION', 'VTE_VERSION',
+                     'ZELLIJ', 'ZELLIJ_SESSION_NAME', 'ZELLIJ_VERSION' }) do
+  vim.list_extend(PANEL_ENV, { '-u', v })
+end
+
 local function open_win(p)
   local other = other_panel_win()
   log('open panel %s, %s', vim.api.nvim_buf_get_name(p.buf):match('[^/:]+$') or '?', other and 'stacked' or 'new column')
@@ -269,14 +287,10 @@ local function toggle(cmd)
   vim.bo[p.buf].bufhidden = 'hide'
   vim.b[p.buf].ai_chat = true
   open_win(p)
-  -- without tmux's variables: see "copy inside the panels" below
+  -- without the terminal's variables: see PANEL_ENV above
   -- codex --no-alt-screen: print into normal scrollback instead of a full-screen view,
   -- so the panel can be scrolled (wheel / Ctrl-u) and selected like Claude's
-  -- Also without iTerm's: Codex took them to mean "running straight in iTerm" and sent
-  -- iTerm's "turn finished" notification, which nvim's terminal can't show, so it
-  -- printed as junk over Codex's prompt ("9;The slides make ...").
-  local ENV = { 'env', '-u', 'TMUX', '-u', 'TERM_PROGRAM', '-u', 'LC_TERMINAL', '-u', 'LC_TERMINAL_VERSION',
-                '-u', 'ITERM_SESSION_ID', '-u', 'ITERM_PROFILE' }
+  local ENV = PANEL_ENV
   local argv = vim.list_extend(vim.deepcopy(ENV), { cmd })
   if cmd == 'codex' then
     -- Continue the last Codex chat in this folder (like Space c c does for Claude).
@@ -374,7 +388,7 @@ local function not_in_file()
 end
 
 local function send_selection(cmd)
-  if not_in_file() then return vim.api.nvim_feedkeys(vim.keycode('<Esc>'), 'n', false) end
+  if not_in_file() then return vim.api.nvim_feedkeys(vim.keycode('<Esc>'), 'ni', false) end
   local root = repo_root()
   local s, e = vim.fn.line('v'), vim.fn.line('.')
   if s > e then s, e = e, s end
@@ -401,9 +415,10 @@ end, { desc = 'Add this file to Antigravity prompt' })
 local ok, claudecode = pcall(require, 'claudecode')
 if ok then
   claudecode.setup({
-    -- without tmux's variables: see "copy inside the panels" below
+    -- without the terminal's variables: see PANEL_ENV above
     -- (scripts/claude-panel: if --continue fails it shows why and starts a new chat)
-    terminal_cmd = 'env -u TMUX -u TERM_PROGRAM ' .. vim.fn.shellescape(vim.fn.stdpath('config') .. '/scripts/claude-panel'),
+    terminal_cmd = table.concat(PANEL_ENV, ' ') .. ' '
+      .. vim.fn.shellescape(vim.fn.stdpath('config') .. '/scripts/claude-panel'),
     terminal = {
       split_side = 'right',
       split_width_percentage = 0.40,
@@ -633,10 +648,10 @@ local function edge_tick()
     local top = input_top(vim.api.nvim_win_get_buf(w))
     if top and vim.fn.getpos('v')[2] < top and vim.fn.line('.') >= top - 1 then return end
   end
-  vim.api.nvim_feedkeys(edge.speed .. (edge.dir < 0 and 'k' or 'j'), 'n', false)
+  vim.api.nvim_feedkeys(edge.speed .. (edge.dir < 0 and 'k' or 'j'), 'ni', false)
 end
 local function edge_drag()
-  vim.api.nvim_feedkeys(vim.keycode('<LeftDrag>'), 'n', false)        -- nvim extends the selection as usual
+  vim.api.nvim_feedkeys(vim.keycode('<LeftDrag>'), 'ni', false)        -- nvim extends the selection as usual
   vim.schedule(clamp_selection)
   local w, pos = vim.api.nvim_get_current_win(), vim.fn.getmousepos()
   local top = vim.api.nvim_win_get_position(w)[1]
@@ -703,9 +718,9 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'BufWinEnter', 'TermOpen' }, {
             if mouse_in(vim.api.nvim_get_current_win(), vim.fn.getmousepos()) then
               vim.cmd('startinsert')
               -- 'm': goes through the typing-mode click handler below (notes where it started)
-              return vim.api.nvim_feedkeys(vim.keycode('<LeftMouse>'), 'm', false)
+              return vim.api.nvim_feedkeys(vim.keycode('<LeftMouse>'), 'mi', false)
             end
-            vim.api.nvim_feedkeys(vim.keycode('<LeftMouse>'), 'n', false)
+            vim.api.nvim_feedkeys(vim.keycode('<LeftMouse>'), 'ni', false)
           end, { buffer = buf, desc = 'Click in Claude: back to typing, Claude handles it' })
           -- Drag-selecting up to make Claude scroll further only kept scrolling while the
           -- pointer sat exactly on the panel's top row (your pinned question). One row too
@@ -725,12 +740,12 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'BufWinEnter', 'TermOpen' }, {
             local w, pos = vim.api.nvim_get_current_win(), vim.fn.getmousepos()
             local br = vim.api.nvim_win_get_buf(w) == buf and mouse_in(w, pos) and box_row(w)
             vim.b[buf].ai_drag_in_chat = br and (pos.screenrow - 1) < br or false
-            vim.api.nvim_feedkeys(vim.keycode('<LeftMouse>'), 'n', false)
+            vim.api.nvim_feedkeys(vim.keycode('<LeftMouse>'), 'ni', false)
           end, { buffer = buf, desc = 'Click in Claude' })
           local function keep_in_claude(lhs, action)
             return function()
               local w, pos = vim.api.nvim_get_current_win(), vim.fn.getmousepos()
-              if vim.api.nvim_win_get_buf(w) ~= buf then return vim.api.nvim_feedkeys(vim.keycode(lhs), 'n', false) end
+              if vim.api.nvim_win_get_buf(w) ~= buf then return vim.api.nvim_feedkeys(vim.keycode(lhs), 'ni', false) end
               local at = vim.api.nvim_win_get_position(w)
               local row = math.max(at[1], math.min(at[1] + vim.api.nvim_win_get_height(w) - 1, pos.screenrow - 1))
               local col = math.max(at[2], math.min(at[2] + vim.api.nvim_win_get_width(w) - 1, pos.screencol - 1))
@@ -738,7 +753,7 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'BufWinEnter', 'TermOpen' }, {
               if br and row >= br then row = math.max(at[1], br - 1) end
               if action == 'release' then vim.b[buf].ai_drag_in_chat = false end
               if row == pos.screenrow - 1 and col == pos.screencol - 1 then
-                return vim.api.nvim_feedkeys(vim.keycode(lhs), 'n', false)   -- unchanged: as usual
+                return vim.api.nvim_feedkeys(vim.keycode(lhs), 'ni', false)   -- unchanged: as usual
               end
               vim.api.nvim_input_mouse('left', action, '', 0, row, col)
             end
@@ -751,12 +766,12 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'BufWinEnter', 'TermOpen' }, {
           vim.keymap.set('x', '<LeftDrag>', edge_drag, { buffer = buf, desc = 'Drag-select (keeps scrolling past the edge)' })
           vim.keymap.set('x', '<LeftRelease>', function()
             edge_stop()
-            vim.api.nvim_feedkeys(vim.keycode('<LeftRelease>'), 'n', false)
+            vim.api.nvim_feedkeys(vim.keycode('<LeftRelease>'), 'ni', false)
             vim.schedule(clamp_selection)
           end, { buffer = buf, desc = 'End drag-select' })
           -- the first drag (it starts the selection) comes in normal mode
           vim.keymap.set('n', '<LeftDrag>', function()
-            vim.api.nvim_feedkeys(vim.keycode('<LeftDrag>'), 'n', false)
+            vim.api.nvim_feedkeys(vim.keycode('<LeftDrag>'), 'ni', false)
             vim.schedule(clamp_selection)
           end, { buffer = buf, desc = 'Drag-select (stops above the input box)' })
         end
@@ -778,10 +793,16 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'BufWinEnter', 'TermOpen' }, {
 --    bottom goes back to typing (which also follows new output again). While already
 --    typing you're at the bottom, so more wheel-down does nothing.
 --  * Everything else: normal scrolling.
+--
+-- Keys handed back to nvim here (and in the other mouse handlers in this file) go in
+-- at the FRONT of what's still to be read ('i'), where this key was. At the end, a
+-- trackpad's burst of wheel events (dozens at once) could still be half read in
+-- there, and the handed-back key landed in the middle of one: its bytes then reached
+-- Codex as text ("ýK" / "ýNý" in the input box).
 local wheel
 function wheel(dir)
   local key = vim.keycode('<ScrollWheel' .. dir .. '>')
-  local function default() vim.api.nvim_feedkeys(key, 'n', false) end
+  local function default() vim.api.nvim_feedkeys(key, 'ni', false) end
   local pos = vim.fn.getmousepos()
   local win = pos.winid
   -- over the tab bar / status line: nothing to scroll there, and passing it on dropped
@@ -865,7 +886,7 @@ for _, lhs in ipairs({ '<ScrollWheelLeft>', '<ScrollWheelRight>', '<S-ScrollWhee
     if w ~= 0 and vim.api.nvim_win_is_valid(w) and mouse_in(w, pos) and is_ai_term(vim.api.nvim_win_get_buf(w)) then
       return unshift(w)
     end
-    vim.api.nvim_feedkeys(vim.keycode(lhs), 'n', false)
+    vim.api.nvim_feedkeys(vim.keycode(lhs), 'ni', false)
   end, { desc = 'Scroll sideways (never in the AI panels)' })
 end
 
