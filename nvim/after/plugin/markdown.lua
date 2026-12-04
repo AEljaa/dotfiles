@@ -1,14 +1,15 @@
 -- Markdown preview, same idea as LaTeX's Space l l: rendered PDF on the right.
 --
---   Space m m   render this .md to PDF + show it in a pane on the right (tdf, inside
---               iTerm). From then on every :w re-renders and the pane reloads.
+--   Space m m   render this .md to PDF + show it in a pane on the right (tdf, in
+--               Ghostty or iTerm). From then on every :w re-renders and the pane reloads.
 --               In the pane: j/k = pages, / = search, i = dark mode, q = close.
 --   Space m q   close the preview (nvim goes back to full width)
 --
 -- How: pandoc turns the markdown into LaTeX and tectonic (the LaTeX compiler from
 -- latex.lua) makes the PDF, so $math$ and $$math$$ render properly too. The PDF goes
 -- in nvim's cache folder, not next to your .md. Images use paths relative to the .md.
--- Inside tmux it splits the iTerm tab you're in (tmux gets narrower until Space m q).
+-- Inside tmux it splits the terminal window you're in (tmux gets narrower until Space m q).
+-- In another terminal app the PDF opens in Skim instead (pdfpane.lua).
 
 local platform = require('adameljaa.platform')
 if platform.mac then   -- Homebrew tools, even when nvim wasn't started from a shell

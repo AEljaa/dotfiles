@@ -1,5 +1,6 @@
 -- UI layer: icons, file tree, statusline, buffer tabs, git signs, keymap popup.
--- Icons need a Nerd Font in the terminal (iTerm: MesloLGS NF as the non-ASCII font).
+-- Icons need a Nerd Font in the terminal (Ghostty has the icons built in; iTerm: MesloLGS NF
+-- as the non-ASCII font).
 
 vim.opt.showmode = false     -- lualine shows the mode
 vim.opt.laststatus = 3       -- one statusline across all splits

@@ -1,19 +1,20 @@
 -- LaTeX like Overleaf: code on the left, compiled PDF on the right.
 --
---   Space l l   compile + PDF in a terminal pane on the right (tdf, inside iTerm).
+--   Space l l   compile + PDF in a terminal pane on the right (tdf, in Ghostty or iTerm).
 --               From then on every :w recompiles and the PDF reloads.
 --               In the PDF pane: j/k or arrows = pages, / = search, i = dark mode,
 --               q = close it (nvim goes back to full width). Space l q also closes it.
 --               Move between panes: Cmd+[ / Cmd+]  (or Cmd+Opt+arrows)
 --   Space l s   same, but in the Skim app instead (sharper, and synced: the PDF follows
 --               your cursor, Cmd+Shift+click in it jumps nvim to that line).
---               Space l q closes Skim's PDF and gives iTerm its full size back.
+--               Space l q closes Skim's PDF and gives the terminal its full size back.
 --   Space l v   (Skim) scroll the PDF to where your cursor is
 --   Space l e   list of errors / warnings          Space l o   full compiler output
 --   Space l t   table of contents (jump to section) Space l c   delete .aux/.log/... files
 --
--- nvim's own :terminal can't draw images, which is why the PDF pane is an iTerm split
--- and not a panel like Space c c.
+-- nvim's own :terminal can't draw images, which is why the PDF pane is a split of the
+-- terminal app (Ghostty / iTerm, see pdfpane.lua) and not a panel like Space c c.
+-- In any other terminal Space l l uses Skim too.
 -- Compiler: tectonic (brew). It downloads any \usepackage it doesn't have on first
 -- use (first compile of a new document is slow), like Overleaf. Engine is XeTeX, so
 -- \usepackage[utf8]{inputenc} etc. are harmless no-ops.
@@ -34,69 +35,24 @@ vim.g.vimtex_quickfix_mode = 2              -- on errors: show the list, don't j
 vim.g.vimtex_quickfix_open_on_warning = 0   -- warnings alone (overfull hbox...) don't pop it up
 
 local live = false        -- set by Space l l / s: recompile on every save
-local viewer = 'term'     -- 'term' (tdf in an iTerm split) or 'skim'
+local viewer = 'term'     -- 'term' (tdf in a terminal split) or 'skim'
 local pending_pdf = nil   -- PDF to show once the first compile succeeds
 local queued = false      -- saved again while compiling: run once more afterwards
 local build = nil         -- { pdf, log, start, tex, line } of the compile in progress
-local pane_id = nil       -- iTerm session id of the tdf pane
-local saved_bounds = nil  -- iTerm window size before Skim was put beside it
+local skim_used = false   -- a PDF went to Skim (Space l s, or no split possible)
 
+-- The tdf pane, and putting Skim beside the terminal window: pdfpane.lua.
+-- Not a Mac: no Ghostty / iTerm / Skim, so every view (Space l l, l s, l v) goes to an
+-- ordinary PDF app via pdfpane.open_external (zathura if installed: follows your
+-- cursor, and Ctrl+click in it jumps nvim to that line).
 local pdfpane = require('adameljaa.pdfpane')
--- Not a Mac: no iTerm / Skim, so every view (Space l l, l s, l v) goes to an ordinary
--- PDF app via pdfpane.open_external (zathura if installed: follows your cursor, and
--- Ctrl+click in it jumps nvim to that line).
 local platform = require('adameljaa.platform')
-local can_split = pdfpane.can_split   -- in iTerm (also inside tmux); otherwise Skim
 
 local function osa(lang, script, args, cb)
   local cmd = { 'osascript', '-l', lang, '-e', script }
   vim.list_extend(cmd, args or {})
   if cb then return vim.system(cmd, { text = true }, vim.schedule_wrap(cb)) end
   return vim.trim(vim.system(cmd, { text = true }):wait().stdout or '')
-end
-
----------------------------------------------------------------- terminal pane (tdf)
--- act: exists | close | split (argv 3 = command). Finds this nvim's iTerm session by id.
-local PANE_AS = [[
-on run argv
-  set act to item 1 of argv
-  set sid to item 2 of argv
-  tell application "iTerm"
-    repeat with w in windows
-      repeat with t in tabs of w
-        repeat with s in sessions of t
-          if unique id of s is sid then
-            if act is "exists" then return "yes"
-            if act is "close" then
-              close s
-              return "closed"
-            end if
-            if act is "split" then
-              tell s to set p to (split vertically with default profile command (item 3 of argv))
-              tell s to select
-              return unique id of p
-            end if
-          end if
-        end repeat
-      end repeat
-    end repeat
-  end tell
-  return ""
-end run
-]]
-
-local function pane_open() return pane_id ~= nil and osa('AppleScript', PANE_AS, { 'exists', pane_id }) == 'yes' end
-
-local function show_term(pdf)
-  if pane_open() then return end              -- tdf reloads the file by itself
-  local tdf = vim.fn.exepath('tdf'); if tdf == '' then tdf = '/opt/homebrew/bin/tdf' end
-  local cmd = vim.fn.shellescape(tdf) .. ' -f ' .. vim.fn.shellescape(pdf)   -- -f: just the page, no title/borders/status
-  local host = pdfpane.host_session()
-  if not host then return vim.notify('Could not find the iTerm tab to split', vim.log.levels.ERROR) end
-  osa('AppleScript', PANE_AS, { 'split', host, cmd }, function(r)
-    pane_id = vim.trim(r.stdout or '') ~= '' and vim.trim(r.stdout) or nil
-    if not pane_id then vim.notify('Could not open the PDF pane: ' .. (r.stderr or ''), vim.log.levels.ERROR) end
-  end)
 end
 
 ---------------------------------------------------------------- Skim
@@ -110,67 +66,19 @@ app.documents[0].go({ to: app.texLines[%d], from: Path(%q), showingReadingBar: t
 ]]):format(pdf, math.max(line - 1, 0), tex)
 end
 
--- Put this iTerm window on the left half and the Skim window showing `pdf` on the right.
--- Prints iTerm's size from before, so Space l q can put it back.
-local TILE_JS = [[
-ObjC.import('AppKit');
-function run(argv) {
-  const frac = parseFloat(argv[0]), pdf = argv[1];
-  const v = $.NSScreen.mainScreen.visibleFrame;
-  const H = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
-  const x = v.origin.x, y = H - (v.origin.y + v.size.height), w = v.size.width, h = v.size.height;
-  const left = Math.round(w * frac);
-  let found = false;
-  for (const win of Application('Skim').windows()) {
-    try {
-      if (win.document().name() === pdf) {
-        win.bounds = { x: x + left, y: y, width: w - left, height: h };
-        found = true; break;
-      }
-    } catch (e) {}
-  }
-  if (!found) return 'nopdf';
-  const it = Application('iTerm').currentWindow;
-  const before = JSON.stringify(it.bounds());
-  it.bounds = { x: x, y: y, width: left, height: h };
-  return before;
-}
-]]
-
-local function tile(pdf, tries)
-  if vim.env.TERM_PROGRAM ~= 'iTerm.app' then return end   -- only know how to move iTerm
-  osa('JavaScript', TILE_JS, { '0.5', vim.fs.basename(pdf) }, function(r)
-    local out = vim.trim(r.stdout or '')
-    if out == 'nopdf' then
-      if tries > 0 then vim.defer_fn(function() tile(pdf, tries - 1) end, 400) end   -- Skim still opening
-    elseif out ~= '' then
-      saved_bounds = saved_bounds or out    -- keep the original size across re-tiles
-    end
-  end)
-end
-
 local function show_skim(pdf, tex, line, first)
+  skim_used = true
   osa('JavaScript', skim_js(pdf, tex, line), nil, function() end)
-  if first then tile(pdf, 10) end
+  if first then pdfpane.tile(pdf) end   -- side by side, so it's not hidden behind the terminal
 end
-
-local CLOSE_SKIM_JS = [[
-function run(argv) {
-  const app = Application('Skim');
-  if (app.running()) {
-    for (const d of app.documents()) { try { if (d.file().toString() === argv[0]) d.close(); } catch (e) {} }
-  }
-  if (argv[1]) Application('iTerm').currentWindow.bounds = JSON.parse(argv[1]);
-}
-]]
 
 ---------------------------------------------------------------- common
 local function pdf_path() return vim.b.vimtex.root .. '/' .. vim.b.vimtex.name .. '.pdf' end
 
 local function show(pdf, tex, line, first)
   if not platform.mac then return pdfpane.open_external(pdf, tex, line) end
-  if viewer == 'skim' or not can_split then show_skim(pdf, tex, line, first)
-  else show_term(pdf) end
+  if viewer == 'skim' or not pdfpane.can_split() then show_skim(pdf, tex, line, first)
+  else pdfpane.open(pdf) end
 end
 
 local function close_viewer()
@@ -179,13 +87,10 @@ local function close_viewer()
     live, pending_pdf = false, nil
     return
   end
-  local closed = false
-  if pane_open() then osa('AppleScript', PANE_AS, { 'close', pane_id }); closed = true end
-  pane_id = nil
-  if viewer == 'skim' or saved_bounds then
-    local pdf = vim.b.vimtex and pdf_path() or ''
-    osa('JavaScript', CLOSE_SKIM_JS, { pdf, saved_bounds or '' })
-    saved_bounds, closed = nil, true
+  local closed = pdfpane.close()
+  if skim_used then
+    pdfpane.untile(vim.b.vimtex and pdf_path() or '')   -- closes the PDF in Skim too
+    skim_used, closed = false, true
   end
   live, pending_pdf = false, nil
   if not closed then vim.notify('No PDF view open') end
@@ -262,7 +167,7 @@ local function after_build(ok)
     local first = pending_pdf ~= nil
     pending_pdf = nil
     -- terminal pane reloads by itself; Skim gets reloaded + scrolled to where you were typing
-    if first or viewer == 'skim' or not can_split then show(b.pdf, b.tex, b.line, first) end
+    if first or viewer == 'skim' or not pdfpane.can_split() then show(b.pdf, b.tex, b.line, first) end
   end
   if not ok then
     local err = b and first_log_error(b.log)

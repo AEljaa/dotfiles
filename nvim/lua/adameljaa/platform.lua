@@ -1,4 +1,4 @@
--- Which OS nvim is running on, so Mac-only bits (iTerm splits, Skim, AppleScript,
+-- Which OS nvim is running on, so Mac-only bits (Ghostty / iTerm splits, Skim, AppleScript,
 -- Mac fonts) switch to something that works elsewhere.
 --
 --   local platform = require('adameljaa.platform')

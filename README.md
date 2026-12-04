@@ -41,7 +41,7 @@ themselves through Mason the first time nvim starts. You don't install them by h
 | `agy` (Antigravity CLI) | `Space c g` panel | ✓ | ✓ | ✓ |
 | `tectonic` | LaTeX compile (`Space l l`), Markdown → PDF | ✓ | ✓ | ✓ |
 | `pandoc` | Markdown → PDF (`Space m m`) | ✓ | ✓ | ✓ |
-| `tdf` + iTerm2 | PDF pane next to nvim | ✓ | | |
+| `tdf` + Ghostty (or iTerm2) | PDF pane next to nvim | ✓ | | |
 | Skim | PDF that follows your cursor (`Space l s`) | ✓ | | |
 | `zathura` | PDF viewer that follows your cursor, Ctrl+click jumps back to nvim | | ✓ | |
 | `wslu` (`wslview`) | Opens PDFs in your Windows PDF app | | | ✓ |
@@ -64,7 +64,7 @@ either add an SSH key to GitHub (`ssh-keygen -t ed25519`, then paste
 ```sh
 xcode-select --install                     # C compiler, git
 brew install neovim tmux ripgrep fd node tectonic pandoc tdf
-brew install --cask iterm2 skim font-meslo-lg-nerd-font
+brew install --cask ghostty skim font-meslo-lg-nerd-font
 curl -fsSL https://claude.ai/install.sh | bash       # Claude Code (optional)
 npm install -g @openai/codex                         # Codex (optional)
 ```
@@ -216,7 +216,7 @@ won't switch branches by itself, so delete it and sync again:
 
 | | macOS | Linux | Windows (WSL) |
 |---|---|---|---|
-| LaTeX / Markdown PDF | iTerm pane (tdf) or Skim | zathura (or the default PDF app) | Windows' default PDF app |
+| LaTeX / Markdown PDF | Ghostty / iTerm pane (tdf) or Skim | zathura (or the default PDF app) | Windows' default PDF app |
 | Markdown PDF fonts | Helvetica / Menlo | Built-in TeX font (+ DejaVu Sans for arrows / ✓ if installed) | Same as Linux |
 | Song in the tmux bar | Spotify / Apple Music | Any player, via `playerctl` | Not shown |
 | Everything else | Same | Same | Same |
